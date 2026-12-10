@@ -326,3 +326,24 @@ Content animate(start[Chart] pt, list[str] events, bool broadcast = false, str t
 
 Content animate(loc file, list[str] events, bool broadcast = false)
   = animate(parseChart(file), events, broadcast = broadcast, title = file.file);
+
+// A morning commute in the rain: back out of the driveway, turn on the lights,
+// wipers and climate control, navigate, cruise on the highway (braking for traffic),
+// arrive, park, and lock up.
+public list[str] carCommute = [
+  "unlock", "ignitionOn",
+  "shiftReverse", "brake", "shiftDrive", "release",
+  "lightSwitch", "lightSwitch", "wiperUp", "fanUp", "ac",
+  "navButton", "destination",
+  "left", "left",
+  "setCruise", "accelerate", "wiperUp",
+  "brake", "release", "resume",
+  "highBeam", "highBeam",
+  "right", "right",
+  "cancel", "arrived",
+  "brake", "shiftPark", "release",
+  "lightSwitch", "ignitionOff", "lock"
+];
+
+Content demoCarAnimation()
+  = animate(|project://astvanish/src/main/rascal/astvanish/demo/harel/car.sc|, carCommute, broadcast = true);
