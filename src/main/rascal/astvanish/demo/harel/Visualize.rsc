@@ -16,6 +16,8 @@ module astvanish::demo::harel::Visualize
  * Usage:
  *   visualize(|project://astvanish/src/main/rascal/astvanish/demo/harel/car.sc|)
  *   visualizeRun(|project://astvanish/src/main/rascal/astvanish/demo/harel/microwave.sc|, ["plug", "digit", "start"], broadcast=true)
+ *   animate(|project://astvanish/src/main/rascal/astvanish/demo/harel/microwave.sc|,
+ *     ["plug", "digit", "start", "open", "close", "start", "timeout"], broadcast=true)
  */
 
 import astvanish::demo::harel::StateCharts;
@@ -26,6 +28,8 @@ import lang::html::AST;
 import List;
 import Set;
 import ParseTree;
+import IO;
+import lang::json::IO;
 
 /*
  * Extensions of vis::Graphs
@@ -142,6 +146,13 @@ list[CytoStyleOf] stateChartStyles() = [
     "line-color": "#222",
     "target-arrow-color": "#222"
   )),
+  cssRule("edge.fired", (
+    "line-color": "#e65100",
+    "target-arrow-color": "#e65100",
+    "width": "4",
+    "color": "#e65100",
+    "z-index": "999"
+  )),
   cssRule("edge.hover, node.hover", (
     "line-color": "#d32f2f",
     "target-arrow-color": "#d32f2f",
@@ -168,18 +179,29 @@ str kindTip(Kind k) {
   return "";
 }
 
-list[CytoData] elements(start[Chart] pt, set[Blob] current = {}) {
-  SCGraph g = load(pt);
-  map[Blob, loc] locs = stateLocations(pt);
+set[Blob] regionBlobs(SCGraph g) = { x | <p, x> <- g.contains, g.kind[p] == andBlob() };
 
-  set[Blob] regionBlobs = { x | <p, x> <- g.contains, g.kind[p] == andBlob() };
-  set[Blob] activeBlobs = { a | Blob q <- current, Blob a <- ancestors(g, q), a != q, a != g.root, a notin regionBlobs };
+// the (named) composite states around the states of a configuration
+set[Blob] activeAncestors(SCGraph g, set[Blob] current)
+  = { a | Blob q <- current, Blob a <- ancestors(g, q), a != q, a != g.root } - regionBlobs(g);
+
+// stable edge ids for transitions, in order of appearance in the source
+map[Tr, str] transitionIds(SCGraph g) {
+  list[Tr] ts = sort(g.transitions, bool (Tr a, Tr b) { return a.trans.src.offset < b.trans.src.offset; });
+  return ( ts[i] : "t<i>" | int i <- index(ts) );
+}
+
+list[CytoData] elements(start[Chart] pt, set[Blob] current = {}) = elements(load(pt), stateLocations(pt), current = current);
+
+list[CytoData] elements(SCGraph g, map[Blob, loc] locs, set[Blob] current = {}) {
+  set[Blob] regionSet = regionBlobs(g);
+  set[Blob] activeBlobs = activeAncestors(g, current);
 
   CytoElement withParent(CytoElement e, Blob q)
     = (q in g.parent && g.parent[q] != g.root) ? e[parent = g.parent[q]] : e;
 
   list[str] classesOf(Blob q)
-    = [ "region" | q in regionBlobs ]
+    = [ "region" | q in regionSet ]
     + [ "current" | q in current ]
     + [ "active" | q in activeBlobs ];
 
@@ -188,8 +210,8 @@ list[CytoData] elements(start[Chart] pt, set[Blob] current = {}) {
   // states and regions
   for (Blob q <- sort(g.kind<0>), q != g.root) {
     CytoElement n = \node(q,
-      label = q in regionBlobs ? "" : q,
-      tip = q in regionBlobs ? "orthogonal component" : kindTip(g.kind[q]),
+      label = q in regionSet ? "" : q,
+      tip = q in regionSet ? "orthogonal component" : kindTip(g.kind[q]),
       editor = q in locs ? "<locs[q]>" : "|none:///|");
     result += [cytodata(withParent(n, q), classes = intercalate(" ", classesOf(q)))];
   }
@@ -204,11 +226,10 @@ list[CytoData] elements(start[Chart] pt, set[Blob] current = {}) {
   }
 
   // transitions
-  int i = 0;
-  for (Tr t <- sort(g.transitions, bool (Tr a, Tr b) { return "<a.trans.src>" < "<b.trans.src>"; })) {
-    result += [cytodata(\edge(t.source, sink(t.trans), id = "t<i>",
+  map[Tr, str] ids = transitionIds(g);
+  for (Tr t <- g.transitions) {
+    result += [cytodata(\edge(t.source, sink(t.trans), id = ids[t],
                  label = transitionLabel(t.trans), tip = "<t.source>: <t.trans>"))];
-    i += 1;
   }
 
   return result;
@@ -218,15 +239,17 @@ list[CytoData] elements(start[Chart] pt, set[Blob] current = {}) {
  * Entry points
  */
 
-Content visualize(start[Chart] pt, set[Blob] current = {}, str title = "State chart") {
-  CytoGraphConfig cfg = cytoGraphConfig(
-    title = title,
-    \layout = defaultFcoseLayout(),
-    styles = stateChartStyles(),
-    header = [tooltipCSS(), *fcoseScripts()]
-  );
-  return content(title, graphServer(cytoscape(elements(pt, current = current), cfg = cfg)));
-}
+CytoGraphConfig stateChartConfig(str title, list[HTMLElement] footer = [])
+  = cytoGraphConfig(
+      title = title,
+      \layout = defaultFcoseLayout(),
+      styles = stateChartStyles(),
+      header = [tooltipCSS(), *fcoseScripts()],
+      footer = [toEditorClick(), hoverListeners(), tooltipListeners(), *footer]
+    );
+
+Content visualize(start[Chart] pt, set[Blob] current = {}, str title = "State chart")
+  = content(title, graphServer(cytoscape(elements(pt, current = current), cfg = stateChartConfig(title))));
 
 Content visualize(loc file, set[Blob] current = {}) = visualize(parseChart(file), current = current, title = file.file);
 
@@ -238,3 +261,68 @@ Content visualizeRun(start[Chart] pt, list[str] events, bool broadcast = false, 
 
 Content visualizeRun(loc file, list[str] events, bool broadcast = false)
   = visualizeRun(parseChart(file), events, broadcast = broadcast, title = file.file);
+
+/*
+ * Animation of a run
+ */
+
+// One frame per (micro-)step of the interpreter, sent to the page as JSON.
+// `external` is false for steps triggered by a broadcast response.
+data Frame = frame(str event, bool external, list[str] responses, list[str] fired, list[str] current, list[str] active);
+
+list[Frame] frames(SCGraph g, list[str] events, bool broadcast = false) {
+  map[Tr, str] ids = transitionIds(g);
+
+  Frame toFrame(MicroStep m, bool external)
+    = frame(m.event, external, sort(m.responses), sort([ ids[t] | Tr t <- m.fired ]),
+        sort(m.state), sort(activeAncestors(g, m.state)));
+
+  set[Blob] s = initialState(g);
+  list[Frame] result = [frame("", true, [], [], sort(s), sort(activeAncestors(g, s)))];
+  for (str e <- events) {
+    list[MicroStep] ms = broadcast ? microSteps(g, s, e) : [fire(g, s, e)];
+    // broadcast responses that no transition listens to are not worth a frame
+    result += [toFrame(ms[0], true)] + [ toFrame(m, false) | MicroStep m <- ms[1..], m.fired != {} ];
+    s = ms[-1].state;
+  }
+  return result;
+}
+
+HTMLElement animationCSS()
+  = style([\data(
+      "#sc-panel {
+      '  position: absolute; top: 12px; left: 12px; z-index: 10; width: 280px;
+      '  background: rgba(255,255,255,0.95); border: 1px solid #bbb; border-radius: 6px;
+      '  box-shadow: 0 2px 8px rgba(0,0,0,0.15); font: 13px sans-serif; padding: 8px;
+      '}
+      '#sc-panel .sc-buttons { display: flex; gap: 4px; margin-bottom: 6px; }
+      '#sc-panel button { flex: 1; font-size: 15px; padding: 2px 0; cursor: pointer; }
+      '#sc-panel .sc-status { color: #444; margin-bottom: 6px; min-height: 2.6em; }
+      '#sc-panel ol { margin: 0; padding-left: 2.2em; max-height: 45vh; overflow-y: auto; }
+      '#sc-panel li { cursor: pointer; padding: 1px 4px; border-radius: 3px; }
+      '#sc-panel li.sc-broadcast { color: #666; font-style: italic; }
+      '#sc-panel li.sc-now { background: #ffd54f; }
+      '"
+    )]);
+
+// Animate a run of the interpreter over `events`: the page gets a panel to step
+// forward/backward, play/pause (also with the arrow keys, space, Home and End),
+// or jump to a step; stepping forward first flashes the fired transitions, then
+// moves the highlighted configuration.
+Content animate(start[Chart] pt, list[str] events, bool broadcast = false, str title = "State chart",
+                loc js = |project://astvanish/src/main/rascal/astvanish/demo/harel/animate.js|) {
+  SCGraph g = load(pt);
+  if (list[str] msgs := check(g), msgs != []) {
+    throw "Ill-formed state chart: <msgs>";
+  }
+  str frameData = asJSON(frames(g, events, broadcast = broadcast));
+  CytoGraphConfig cfg = stateChartConfig("<title> (animated)", footer = [
+    animationCSS(),
+    script([\data("window.scFrames = <frameData>;")]),
+    script([\data(readFile(js))])
+  ]);
+  return content(title, graphServer(cytoscape(elements(g, stateLocations(pt)), cfg = cfg)));
+}
+
+Content animate(loc file, list[str] events, bool broadcast = false)
+  = animate(parseChart(file), events, broadcast = broadcast, title = file.file);

@@ -204,26 +204,40 @@ set[Blob] defaultBlobs(SCGraph g, Blob q) {
 
 set[Blob] initialState(SCGraph g) = mkState(g, {g.root});
 
-tuple[set[Blob] state, set[str] responses] step(SCGraph g, set[Blob] s, str e) {
+alias MicroStep = tuple[str event, set[Tr] fired, set[str] responses, set[Blob] state];
+
+// one step for event e in state s, also recording the transitions T that fired
+MicroStep fire(SCGraph g, set[Blob] s, str e) {
   set[Tr] ts = mkConflictFree(g, enabledTransitions(g, s, e));
   set[Blob] s2 = mkState(g, mkComplete(g, augment(g, ts, s)));
-  return <s2, { *reactsWith(t.trans) | Tr t <- ts }>;
+  return <e, ts, { *reactsWith(t.trans) | Tr t <- ts }, s2>;
+}
+
+tuple[set[Blob] state, set[str] responses] step(SCGraph g, set[Blob] s, str e) {
+  MicroStep m = fire(g, s, e);
+  return <m.state, m.responses>;
 }
 
 // With broadcasting (end of Section 5), responses are fed back as events,
 // in a sequence of micro-steps. This terminates only if the event/response
 // graph is acyclic, hence the bound.
-tuple[set[Blob] state, set[str] responses] broadcastStep(SCGraph g, set[Blob] s, str e, int bound = 1000) {
+list[MicroStep] microSteps(SCGraph g, set[Blob] s, str e, int bound = 1000) {
   list[str] pending = [e];
-  set[str] out = {};
+  list[MicroStep] result = [];
   while ([str x, *str rest] := pending) {
     if (bound == 0) throw "broadcasting does not terminate";
     bound -= 1;
-    <s, rs> = step(g, s, x);
-    out += rs;
-    pending = rest + toList(rs);
+    MicroStep m = fire(g, s, x);
+    result += [m];
+    s = m.state;
+    pending = rest + toList(m.responses);
   }
-  return <s, out>;
+  return result;
+}
+
+tuple[set[Blob] state, set[str] responses] broadcastStep(SCGraph g, set[Blob] s, str e, int bound = 1000) {
+  list[MicroStep] ms = microSteps(g, s, e, bound = bound);
+  return <ms[-1].state, { *m.responses | MicroStep m <- ms }>;
 }
 
 /*
